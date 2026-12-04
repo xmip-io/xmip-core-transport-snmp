@@ -3,7 +3,7 @@ name = "xmip-core-transport-snmp"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-repository = "https://github.com/IlleNilsson/xmip-core-transport-snmp"
+repository = "https://github.com/xmip-io/xmip-core-transport-snmp"
 description = "SNMP transport: v2c and v3 noAuthNoPriv over UDP with a hand-rolled BER — traps and informs arrive as one Stream of bindings, a Send Location raises a trap or sets an object. A xmip-core-transport technology."
 publish.workspace = true
 
