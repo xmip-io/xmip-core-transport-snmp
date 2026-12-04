@@ -311,6 +311,10 @@ impl Transport for SnmpTransport {
         transport::Waiting::Waits("a read of the socket waits for a notification")
     }
 
+    fn listens_over(&self) -> transport::Carrier {
+        transport::Carrier::Udp
+    }
+
     /// One trap or inform, from the socket its open bound and
     /// kept: what arrived between two receives waits in its buffer. An
     /// inform's Response goes on accepted, and none on refused; a trap is
@@ -603,6 +607,11 @@ mod tests {
         assert!(node().send("http://x", b"").is_err());
         assert!(node().claims().is_none());
         assert_eq!(node().name(), "snmp");
+        assert_eq!(
+            node().listens_over(),
+            transport::Carrier::Udp,
+            "traps arrive over UDP"
+        );
         assert!(node().speaking_v3("ops").as_engine(b"e").uptime() < 100);
     }
 }
