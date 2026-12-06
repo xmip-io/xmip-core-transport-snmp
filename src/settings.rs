@@ -23,8 +23,9 @@ impl Configured for SnmpTransport {
         Some(&mut self.timeout)
     }
 
-    /// The community is a shared secret and comes through the Location's
-    /// credentials, not a setting; until it is given, a v2c send names none.
+    /// The community is no setting: a v2c send names the one its target's
+    /// query gives (`?community=`), and none otherwise. It is not read from
+    /// the Location's secret yet (open problem 278).
     fn configured(address: &str, settings: &Read) -> Result<Self> {
         let mut transport = Self::new(address, "");
         if let Some(user) = settings.optional_text("user") {
