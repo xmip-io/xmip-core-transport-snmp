@@ -127,45 +127,42 @@ fn constructed(out: &mut Vec<u8>, tag: u8, items: &[Value]) {
 /// # Errors
 /// Anything [`read`] refuses, or bytes after the value.
 pub fn decode(bytes: &[u8]) -> Result<Value> {
-    let (value, next) = read(bytes, 0)?;
-    if next != bytes.len() {
+    let (value, rest) = read(bytes)?;
+    if !rest.is_empty() {
         return Err(protocol_error("bytes after the value"));
     }
     Ok(value)
 }
 
-/// The value at `at`, and where the next one starts.
+/// The value `bytes` open with, and the bytes after it.
 ///
 /// # Errors
 /// A tag this file does not know, a length that runs past the end or is
 /// indefinite, an INTEGER over eight bytes, an arc over what `u32` holds,
 /// or constructed values nested past `codec::depth`'s cap.
-pub fn read(bytes: &[u8], at: usize) -> Result<(Value, usize)> {
-    read_at(bytes, at, 0)
+pub fn read(bytes: &[u8]) -> Result<(Value, &[u8])> {
+    read_at(bytes, 0)
 }
 
 /// [`read`] `depth` constructed values down: a SEQUENCE or a PDU goes one
 /// deeper, so a datagram of nested SEQUENCEs is refused at the cap rather
 /// than read down the stack.
-fn read_at(bytes: &[u8], at: usize, depth: usize) -> Result<(Value, usize)> {
+fn read_at(bytes: &[u8], depth: usize) -> Result<(Value, &[u8])> {
     codec::depth::within(depth, "a BER element")?;
-    let element = bytes
-        .get(at..)
-        .ok_or_else(|| protocol_error("a value shorter than its length"))?;
-    let (tag, body, rest) = asn1::ber::read(element)?;
-    let end = bytes.len() - rest.len();
+    let (tag, body, rest) = asn1::ber::read(bytes)?;
+    let deeper = depth.saturating_add(1);
     let value = match tag {
         INTEGER => Value::Integer(asn1::read_integer(body)?),
         OCTET_STRING => Value::OctetString(body.to_vec()),
         NULL => Value::Null,
         OBJECT_IDENTIFIER => Value::Oid(read_object_identifier(body)?),
-        SEQUENCE => Value::Sequence(read_items(body, depth + 1)?),
-        0xA0..=0xAF => Value::Context(tag, read_items(body, depth + 1)?),
+        SEQUENCE => Value::Sequence(read_items(body, deeper)?),
+        0xA0..=0xAF => Value::Context(tag, read_items(body, deeper)?),
         TAG_IP_ADDRESS => {
-            let octets: [u8; 4] = body
-                .try_into()
-                .map_err(|_| protocol_error("an IpAddress that is not four bytes"))?;
-            Value::IpAddress(octets)
+            let octets = body
+                .as_array::<4>()
+                .ok_or_else(|| protocol_error("an IpAddress that is not four bytes"))?;
+            Value::IpAddress(*octets)
         }
         TAG_COUNTER32 | TAG_GAUGE32 | TAG_TIME_TICKS | TAG_COUNTER64 => {
             Value::Unsigned(tag, asn1::read_unsigned(body)?)
@@ -177,16 +174,16 @@ fn read_at(bytes: &[u8], at: usize, depth: usize) -> Result<(Value, usize)> {
             )));
         }
     };
-    Ok((value, end))
+    Ok((value, rest))
 }
 
-fn read_items(body: &[u8], depth: usize) -> Result<Vec<Value>> {
+/// Every value in a constructed value's `body`, `depth` down.
+fn read_items(mut body: &[u8], depth: usize) -> Result<Vec<Value>> {
     let mut items = Vec::new();
-    let mut at = 0;
-    while at < body.len() {
-        let (item, next) = read_at(body, at, depth)?;
+    while !body.is_empty() {
+        let (item, rest) = read_at(body, depth)?;
         items.push(item);
-        at = next;
+        body = rest;
     }
     Ok(items)
 }
@@ -194,6 +191,7 @@ fn read_items(body: &[u8], depth: usize) -> Result<Vec<Value>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::assert_matches;
 
     fn round_trip(value: &Value) {
         let bytes = to_bytes(value);
@@ -239,21 +237,28 @@ mod tests {
 
     #[test]
     fn what_is_not_ber_is_refused() {
-        assert!(decode(&[]).is_err(), "nothing");
-        assert!(decode(&[2, 5, 1]).is_err(), "short");
-        assert!(decode(&[2, 0x80, 1, 0, 0]).is_err(), "indefinite");
-        assert!(decode(&[2, 0]).is_err(), "empty integer");
-        assert!(decode(&[2, 9, 0, 0, 0, 0, 0, 0, 0, 0, 0]).is_err(), "nine");
-        assert!(decode(&[6, 0]).is_err(), "empty oid");
-        assert!(decode(&[6, 1, 0x81]).is_err(), "arc that does not end");
-        assert!(decode(&[6, 6, 0x2b, 0xff, 0xff, 0xff, 0xff, 0x7f]).is_err());
-        assert!(decode(&[0x40, 3, 1, 2, 3]).is_err(), "three-byte address");
-        assert!(decode(&[0x13, 1, b'a']).is_err(), "PrintableString");
-        assert!(decode(&[5, 0, 5, 0]).is_err(), "trailing bytes");
-        assert!(Value::Null.integer().is_err());
-        assert!(Value::Null.octets().is_err());
-        assert!(Value::Null.oid().is_err());
-        assert!(Value::Null.items().is_err());
+        assert_matches!(decode(&[]), Err(_), "nothing");
+        assert_matches!(decode(&[2, 5, 1]), Err(_), "short");
+        assert_matches!(decode(&[2, 0x80, 1, 0, 0]), Err(_), "indefinite");
+        assert_matches!(decode(&[2, 0]), Err(_), "empty integer");
+        assert_matches!(decode(&[2, 9, 0, 0, 0, 0, 0, 0, 0, 0, 0]), Err(_), "nine");
+        assert_matches!(decode(&[6, 0]), Err(_), "empty oid");
+        assert_matches!(decode(&[6, 1, 0x81]), Err(_), "arc that does not end");
+        assert_matches!(decode(&[6, 6, 0x2b, 0xff, 0xff, 0xff, 0xff, 0x7f]), Err(_));
+        assert_matches!(decode(&[0x40, 3, 1, 2, 3]), Err(_), "three-byte address");
+        assert_matches!(
+            decode(&[0x40, 5, 1, 2, 3, 4, 5]),
+            Err(_),
+            "five-byte address"
+        );
+        assert_matches!(decode(&[0x13, 1, b'a']), Err(_), "PrintableString");
+        assert_matches!(decode(&[5, 0, 5, 0]), Err(_), "trailing bytes");
+        assert_matches!(Value::Null.integer(), Err(_));
+        assert_matches!(Value::Null.octets(), Err(_));
+        assert_matches!(Value::Null.oid(), Err(_));
+        assert_matches!(Value::Null.items(), Err(_));
+        let (first, rest) = read(&[5, 0, 2, 1, 7]).expect("the first of two");
+        assert_eq!((first, rest), (Value::Null, &[2, 1, 7][..]));
     }
 
     #[test]

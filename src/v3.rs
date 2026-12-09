@@ -67,13 +67,21 @@ impl V3Message {
     }
 
     /// The answer to `self` carrying `pdu`: same id, engine and user, not
-    /// reportable.
+    /// reportable. Field by field, so the PDU answered is not copied only to
+    /// be dropped.
     #[must_use]
     pub fn answering(&self, pdu: Pdu) -> Self {
         Self {
+            msg_id: self.msg_id,
+            max_size: self.max_size,
             flags: 0,
+            engine_id: self.engine_id.clone(),
+            engine_boots: self.engine_boots,
+            engine_time: self.engine_time,
+            user: self.user.clone(),
+            context_engine_id: self.context_engine_id.clone(),
+            context_name: self.context_name.clone(),
             pdu,
-            ..self.clone()
         }
     }
 }
@@ -117,6 +125,10 @@ pub fn decode(bytes: &[u8]) -> Result<V3Message> {
         return Err(protocol_error("a message that is not version 3"));
     }
     let mut global = Fields::new(outer.next()?.items()?, "msgGlobalData");
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "an integer outside i32's range says no more than the message does"
+    )]
     let msg_id = i32::try_from(global.next()?.integer()?)
         .map_err(|_| protocol_error("msgID outside i32"))?;
     let max_size = global.next()?.integer()?;
@@ -184,6 +196,7 @@ impl Fields {
 mod tests {
     use super::*;
     use crate::pdu::{Binding, PduType, ZERO_DOT_ZERO};
+    use std::assert_matches;
 
     fn inform() -> V3Message {
         let pdu = Pdu::notification(
@@ -220,11 +233,11 @@ mod tests {
         assert!(refused.message.contains("noAuthNoPriv"));
         assert!(!refused.retryable);
         message.flags = FLAG_PRIV;
-        assert!(decode(&encode(&message)).is_err(), "priv");
+        assert_matches!(decode(&encode(&message)), Err(_), "priv");
         let v2c = crate::pdu::encode(&crate::pdu::Message::v2c("public", inform().pdu));
-        assert!(decode(&v2c).is_err(), "v2c is not v3");
+        assert_matches!(decode(&v2c), Err(_), "v2c is not v3");
         let bare = ber::to_bytes(&Value::Sequence(vec![Value::Integer(3)]));
-        assert!(decode(&bare).is_err(), "global data missing");
+        assert_matches!(decode(&bare), Err(_), "global data missing");
         let other_model = ber::to_bytes(&Value::Sequence(vec![
             Value::Integer(3),
             Value::Sequence(vec![
@@ -234,6 +247,6 @@ mod tests {
                 Value::Integer(1),
             ]),
         ]));
-        assert!(decode(&other_model).is_err(), "SNMPv1 security model");
+        assert_matches!(decode(&other_model), Err(_), "SNMPv1 security model");
     }
 }

@@ -7,7 +7,7 @@
 //! first two bindings; this file puts them there.
 
 use crate::ber::{self, TAG_TIME_TICKS, Value};
-use crate::lines::{parse_value, render_value};
+use crate::lines::parse_value;
 use transport::error::{Result, protocol_error};
 
 /// `version` as SNMP v2c writes it.
@@ -96,12 +96,6 @@ impl Binding {
         }
     }
 
-    /// `oid=value`, the line a Stream carries.
-    #[must_use]
-    pub fn line(&self) -> String {
-        format!("{}={}", asn1::dotted(&self.oid), render_value(&self.value))
-    }
-
     /// The binding written as `oid=value`.
     ///
     /// # Errors
@@ -159,19 +153,22 @@ impl Pdu {
     }
 
     /// A trap or inform: `sysUpTime.0` and `snmpTrapOID.0` first, unless
-    /// `bindings` already opens with them.
+    /// `bindings` already opens with them. `uptime` is `TimeTicks`, 32 bits.
     #[must_use]
     pub fn notification(
         kind: PduType,
         request_id: i32,
         trap_oid: &[u32],
-        uptime: u64,
+        uptime: u32,
         mut bindings: Vec<Binding>,
     ) -> Self {
         if bindings.first().is_none_or(|b| b.oid != SYS_UPTIME) {
             bindings.insert(
                 0,
-                Binding::new(&SYS_UPTIME, Value::Unsigned(TAG_TIME_TICKS, uptime)),
+                Binding::new(
+                    &SYS_UPTIME,
+                    Value::Unsigned(TAG_TIME_TICKS, u64::from(uptime)),
+                ),
             );
         }
         if bindings.get(1).is_none_or(|b| b.oid != SNMP_TRAP_OID) {
@@ -229,6 +226,10 @@ impl Pdu {
         };
         let kind = PduType::from_tag(tag)?;
         let mut items = items.into_iter();
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "an integer outside i32's range says no more than the message does"
+        )]
         let mut field = |name: &str| -> Result<i32> {
             let raw = items
                 .next()
@@ -290,7 +291,7 @@ pub fn encode(message: &Message) -> Vec<u8> {
 /// # Errors
 /// Not a SEQUENCE opening with an INTEGER.
 pub fn version_of(bytes: &[u8]) -> Result<i64> {
-    let (outer, _) = ber::read(bytes, 0)?;
+    let (outer, _) = ber::read(bytes)?;
     outer
         .items()?
         .first()
@@ -333,6 +334,7 @@ pub fn decode(bytes: &[u8]) -> Result<Message> {
 mod tests {
     use super::*;
     use crate::lines::{parse_lines, render, render_value};
+    use std::assert_matches;
 
     #[test]
     fn a_trap_round_trips_and_its_bindings_read_as_lines() {
@@ -380,26 +382,26 @@ mod tests {
 
     #[test]
     fn what_is_not_a_v2c_message_is_refused() {
-        assert!(decode(b"hello").is_err(), "not BER");
-        assert!(decode(&[0x30, 0]).is_err(), "empty");
+        assert_matches!(decode(b"hello"), Err(_), "not BER");
+        assert_matches!(decode(&[0x30, 0]), Err(_), "empty");
         let v1_trap = ber::to_bytes(&Value::Sequence(vec![
             Value::Integer(0),
             Value::OctetString(b"public".to_vec()),
             Value::Context(0xA4, vec![]),
         ]));
-        assert!(decode(&v1_trap).is_err(), "a v1 trap PDU");
+        assert_matches!(decode(&v1_trap), Err(_), "a v1 trap PDU");
         let v3 = ber::to_bytes(&Value::Sequence(vec![Value::Integer(3)]));
-        assert!(decode(&v3).is_err(), "v3 is not v2c");
+        assert_matches!(decode(&v3), Err(_), "v3 is not v2c");
         assert_eq!(version_of(&v3).expect("version"), 3);
         let no_bindings = ber::to_bytes(&Value::Sequence(vec![
             Value::Integer(1),
             Value::OctetString(vec![]),
             Value::Context(0xA7, vec![Value::Integer(1), Value::Integer(0)]),
         ]));
-        assert!(decode(&no_bindings).is_err());
-        assert!(Binding::parse("no equals").is_err());
-        assert!(Binding::parse("x.y=1").is_err());
-        assert!(parse_lines(&[0xff, b'=']).is_err(), "not text");
-        assert!(PduType::from_tag(0xA5).is_err(), "bulk");
+        assert_matches!(decode(&no_bindings), Err(_));
+        assert_matches!(Binding::parse("no equals"), Err(_));
+        assert_matches!(Binding::parse("x.y=1"), Err(_));
+        assert_matches!(parse_lines(&[0xff, b'=']), Err(_), "not text");
+        assert_matches!(PduType::from_tag(0xA5), Err(_), "bulk");
     }
 }
