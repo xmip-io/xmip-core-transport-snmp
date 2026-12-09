@@ -148,7 +148,7 @@ pub fn read(bytes: &[u8], at: usize) -> Result<(Value, usize)> {
 /// deeper, so a datagram of nested SEQUENCEs is refused at the cap rather
 /// than read down the stack.
 fn read_at(bytes: &[u8], at: usize, depth: usize) -> Result<(Value, usize)> {
-    codec::depth::within(depth, "a BER element").map_err(|deep| protocol_error(deep.message))?;
+    codec::depth::within(depth, "a BER element")?;
     let element = bytes
         .get(at..)
         .ok_or_else(|| protocol_error("a value shorter than its length"))?;

@@ -115,6 +115,7 @@ const AUTHORIZATION_ERROR: i32 = 16;
 pub const TEXT_ENGINE: [u8; 5] = [0x80, 0x00, 0x00, 0x00, 0x04];
 
 #[cfg(feature = "default")]
+#[derive(Debug)]
 pub struct SnmpTransport {
     bind: String,
     community: String,
@@ -135,10 +136,10 @@ impl SnmpTransport {
     /// Listen at `bind`, `0.0.0.0:162` being the standard port; send v2c
     /// under `community`.
     #[must_use]
-    pub fn new(bind: impl Into<String>, community: &str) -> Self {
+    pub fn new(bind: impl Into<String>, community: impl Into<String>) -> Self {
         Self {
             bind: bind.into(),
-            community: community.to_string(),
+            community: community.into(),
             user: "xmip".to_string(),
             version: pdu::VERSION_2C,
             engine_id: [&TEXT_ENGINE[..], b"xmip"].concat(),
@@ -152,8 +153,8 @@ impl SnmpTransport {
 
     /// Send v3 as `user` at noAuthNoPriv unless a target says otherwise.
     #[must_use]
-    pub fn speaking_v3(mut self, user: &str) -> Self {
-        self.user = user.to_string();
+    pub fn speaking_v3(mut self, user: impl Into<String>) -> Self {
+        self.user = user.into();
         self.version = pdu::VERSION_3;
         self
     }
@@ -161,8 +162,8 @@ impl SnmpTransport {
     /// The engine id v3 messages name; the default is the text form of
     /// `xmip` under enterprise 0.
     #[must_use]
-    pub fn as_engine(mut self, engine_id: &[u8]) -> Self {
-        self.engine_id = engine_id.to_vec();
+    pub fn as_engine(mut self, engine_id: impl Into<Vec<u8>>) -> Self {
+        self.engine_id = engine_id.into();
         self
     }
 
@@ -284,7 +285,7 @@ fn arrived(peer: SocketAddr, envelope: &Envelope, acknowledgement: Acknowledgeme
     Arrived::whole(
         format!(
             "snmp://{peer}?{}&trap-oid={trap_oid}&pdu={}",
-            envelope.credential(),
+            envelope.security(),
             pdu.kind.name()
         ),
         lines::render(&pdu.bindings),
@@ -332,10 +333,7 @@ impl Transport for SnmpTransport {
         let bytes: &[u8] = &outgoing.gather()?;
         let target = SnmpTarget::parse(target)?;
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        let trap_oid = target
-            .trap_oid
-            .clone()
-            .unwrap_or(pdu::ZERO_DOT_ZERO.to_vec());
+        let trap_oid = target.trap_oid.as_deref().unwrap_or(&pdu::ZERO_DOT_ZERO);
         let pdu = match &target.action {
             Action::Set(oid) => Pdu::new(
                 PduType::SetRequest,
@@ -351,7 +349,7 @@ impl Transport for SnmpTransport {
                 Pdu::notification(
                     kind,
                     id,
-                    &trap_oid,
+                    trap_oid,
                     self.uptime(),
                     lines::parse_lines(bytes)?,
                 )

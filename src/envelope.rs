@@ -56,9 +56,10 @@ impl Envelope {
         }
     }
 
-    /// `community=public&version=2c` or `user=ops&version=3`.
+    /// What the message was sent under, its security name (RFC 3411) and
+    /// version: `community=public&version=2c` or `user=ops&version=3`.
     #[must_use]
-    pub fn credential(&self) -> String {
+    pub fn security(&self) -> String {
         match self {
             Self::V2c(message) => format!(
                 "community={}&version=2c",

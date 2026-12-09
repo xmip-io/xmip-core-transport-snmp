@@ -79,7 +79,7 @@ fn agent(socket: &UdpSocket) -> Result<Taken> {
         .map_err(|e| classify("answering the set", &e))?;
     let origin = format!(
         "snmp://{peer}?{}&oid={}&pdu={}",
-        request.credential(),
+        request.security(),
         asn1::dotted(&binding.oid),
         pdu.kind.name()
     );
