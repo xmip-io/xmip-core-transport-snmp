@@ -48,15 +48,15 @@ impl Configured for SnmpTransport {
 mod tests {
     use super::*;
     use std::time::Duration;
-    use xcore::settings::{Applies, Given};
+    use xcore::settings::{Applies, given};
 
     #[test]
     fn snmp_declares_its_settings_and_reads_through_them() {
-        assert_eq!(SnmpTransport::SETTINGS.problems(), Vec::<String>::new());
+        SnmpTransport::SETTINGS.assert_sound();
         let given = [
-            ("user".to_string(), Given::Text("ops".to_string())),
-            ("engine".to_string(), Given::Text("node7".to_string())),
-            ("timeout".to_string(), Given::Text("2s".to_string())),
+            given("user", "ops"),
+            given("engine", "node7"),
+            given("timeout", "2s"),
         ];
         let built = SnmpTransport::open("0.0.0.0:162", Applies::Send, &given).expect("sent");
         assert_eq!(built.user, "ops");
