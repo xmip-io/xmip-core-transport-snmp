@@ -197,34 +197,35 @@ impl SnmpTransport {
         loop {
             let (datagram, peer) = socket::receive_datagram(socket, &mut buffer)?;
             let envelope = Envelope::decode(datagram)?;
-            let pdu = envelope.pdu();
-            match pdu.kind {
+            match envelope.pdu().kind {
                 PduType::Trap => {
-                    let acknowledgement = Acknowledgement::at_most_once(AT_MOST_ONCE);
-                    return Ok(arrived(peer, &envelope, acknowledgement));
+                    let acknowledge = |_: Envelope| Acknowledgement::at_most_once(AT_MOST_ONCE);
+                    return Ok(arrived(peer, envelope, acknowledge));
                 }
                 PduType::InformRequest => {
                     let answering = Datagram::to(socket, peer)?;
-                    let answered = envelope.clone();
-                    let acknowledgement = Acknowledgement::deferred(move |verdict| {
-                        let status = match verdict {
-                            Verdict::Accepted => 0,
-                            Verdict::Refused(Refusal::Unidentified | Refusal::Forbidden) => {
-                                AUTHORIZATION_ERROR
-                            }
-                            Verdict::Refused(Refusal::Unacceptable) => GEN_ERR,
-                            // Failed, the inform goes unanswered, and its
-                            // originator sends it again (RFC 3413 3.3.6).
-                            Verdict::Failed => return Ok(()),
-                        };
-                        let response = answered.pdu().response(status);
-                        answering.send(&answered.answering(response).encode())
-                    });
-                    return Ok(arrived(peer, &envelope, acknowledgement));
+                    // The inform itself waits for the verdict, read once
+                    // into the arrival and then moved, not copied.
+                    let acknowledge = |answered: Envelope| {
+                        Acknowledgement::deferred(move |verdict| {
+                            let status = match verdict {
+                                Verdict::Accepted => 0,
+                                Verdict::Refused(Refusal::Unidentified | Refusal::Forbidden) => {
+                                    AUTHORIZATION_ERROR
+                                }
+                                Verdict::Refused(Refusal::Unacceptable) => GEN_ERR,
+                                // Failed, the inform goes unanswered, and its
+                                // originator sends it again (RFC 3413 3.3.6).
+                                Verdict::Failed => return Ok(()),
+                            };
+                            answering.send(&answered.answer(status).encode())
+                        })
+                    };
+                    return Ok(arrived(peer, envelope, acknowledge));
                 }
                 PduType::GetResponse => {}
                 _ => {
-                    let answer = envelope.answering(pdu.response(GEN_ERR)).encode();
+                    let answer = envelope.answer(GEN_ERR).encode();
                     socket
                         .send_to(&answer, peer)
                         .map_err(|e| classify("refusing a request", &e))?;
@@ -298,21 +299,23 @@ const fn time_ticks(elapsed: Duration) -> u32 {
     (elapsed.as_millis() / 10) as u32
 }
 
-/// One notification, whole, told its verdict by `acknowledgement`.
+/// One notification, whole, told its verdict by what `acknowledge` makes
+/// of the envelope once its origin and lines are read.
 #[cfg(feature = "default")]
-fn arrived(peer: SocketAddr, envelope: &Envelope, acknowledgement: Acknowledgement) -> Arrived {
+fn arrived(
+    peer: SocketAddr,
+    envelope: Envelope,
+    acknowledge: impl FnOnce(Envelope) -> Acknowledgement,
+) -> Arrived {
     let pdu = envelope.pdu();
     let trap_oid = pdu.trap_oid().map_or_default(asn1::dotted);
-    Arrived::whole(
-        format!(
-            "snmp://{peer}?{}&trap-oid={trap_oid}&pdu={}",
-            envelope.security(),
-            pdu.kind.name()
-        ),
-        lines::render(&pdu.bindings),
-        acknowledgement,
-    )
-    .observing_peer(peer)
+    let origin = format!(
+        "snmp://{peer}?{}&trap-oid={trap_oid}&pdu={}",
+        envelope.security(),
+        pdu.kind.name()
+    );
+    let lines = lines::render(&pdu.bindings);
+    Arrived::whole(origin, lines, acknowledge(envelope)).observing_peer(peer)
 }
 
 #[cfg(feature = "default")]
@@ -558,7 +561,7 @@ mod tests {
             assert_eq!(message.community, expected);
             assert_eq!(message.pdu.kind, PduType::SetRequest);
             assert_eq!(message.pdu.bindings[0].oid, [1, 3, 6, 1, 4, 1, 9, 9, 1, 0]);
-            let answer = envelope.answering(message.pdu.response(status)).encode();
+            let answer = envelope.answer(status).encode();
             agent.send_to(&answer, peer).expect("answering");
         }
         let refused = setter.join().expect("thread").expect_err("wrongValue");

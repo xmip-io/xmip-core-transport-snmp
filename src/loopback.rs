@@ -72,15 +72,15 @@ fn agent(socket: &UdpSocket) -> Result<Taken> {
         .first()
         .ok_or_else(|| protocol_error("a set binding nothing"))?;
     let bytes = binding.value.octets()?.to_vec();
-    socket
-        .send_to(&request.answering(pdu.response(0)).encode(), peer)
-        .map_err(|e| classify("answering the set", &e))?;
     let origin = format!(
         "snmp://{peer}?{}&oid={}&pdu={}",
         request.security(),
         asn1::dotted(&binding.oid),
         pdu.kind.name()
     );
+    socket
+        .send_to(&request.answer(0).encode(), peer)
+        .map_err(|e| classify("answering the set", &e))?;
     Ok(Taken::new(origin, bytes).observing_peer(peer))
 }
 

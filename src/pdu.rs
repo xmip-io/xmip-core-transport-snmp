@@ -180,15 +180,15 @@ impl Pdu {
         Self::new(kind, request_id, bindings)
     }
 
-    /// The response to `self`: same id and bindings, `error_status` set.
+    /// The response to `self`: same id, its bindings moved rather than
+    /// copied, `error_status` set.
     #[must_use]
-    pub fn response(&self, error_status: i32) -> Self {
+    pub fn response(self, error_status: i32) -> Self {
         Self {
             kind: PduType::GetResponse,
-            request_id: self.request_id,
             error_status,
             error_index: 0,
-            bindings: self.bindings.clone(),
+            ..self
         }
     }
 

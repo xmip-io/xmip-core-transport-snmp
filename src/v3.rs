@@ -66,22 +66,15 @@ impl V3Message {
         }
     }
 
-    /// The answer to `self` carrying `pdu`: same id, engine and user, not
-    /// reportable. Field by field, so the PDU answered is not copied only to
-    /// be dropped.
+    /// The answer to `self`: same id, engine and user, not reportable, its
+    /// PDU the response with `error_status` ([`Pdu::response`]). The message
+    /// answered is taken, so nothing of it is copied.
     #[must_use]
-    pub fn answering(&self, pdu: Pdu) -> Self {
+    pub fn answer(self, error_status: i32) -> Self {
         Self {
-            msg_id: self.msg_id,
-            max_size: self.max_size,
             flags: 0,
-            engine_id: self.engine_id.clone(),
-            engine_boots: self.engine_boots,
-            engine_time: self.engine_time,
-            user: self.user.clone(),
-            context_engine_id: self.context_engine_id.clone(),
-            context_name: self.context_name.clone(),
-            pdu,
+            pdu: self.pdu.response(error_status),
+            ..self
         }
     }
 }
@@ -212,7 +205,7 @@ mod tests {
         assert_eq!(crate::pdu::version_of(&bytes).expect("version"), 3);
         let back = decode(&bytes).expect("decode");
         assert_eq!(back, message);
-        let answer = back.answering(back.pdu.response(0));
+        let answer = back.answer(0);
         assert_eq!(answer.flags, 0);
         assert_eq!(answer.msg_id, 77);
         assert_eq!(answer.pdu.kind, PduType::GetResponse);

@@ -45,16 +45,17 @@ impl Envelope {
         }
     }
 
-    /// The same wrapping around `pdu`, answering this message.
+    /// The answer to this message, in the same wrapping, its PDU the
+    /// response with `error_status` ([`Pdu::response`]). The message
+    /// answered is taken, so nothing of it is copied.
     #[must_use]
-    pub fn answering(&self, pdu: Pdu) -> Self {
+    pub fn answer(self, error_status: i32) -> Self {
         match self {
             Self::V2c(message) => Self::V2c(Message {
-                version: message.version,
-                community: message.community.clone(),
-                pdu,
+                pdu: message.pdu.response(error_status),
+                ..message
             }),
-            Self::V3(message) => Self::V3(message.answering(pdu)),
+            Self::V3(message) => Self::V3(message.answer(error_status)),
         }
     }
 
