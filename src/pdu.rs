@@ -8,7 +8,7 @@
 
 use crate::ber::{self, TAG_TIME_TICKS, Value};
 use crate::lines::parse_value;
-use transport::error::{Result, protocol_error};
+use transport::error::{Result, fitting, protocol_error};
 
 /// `version` as SNMP v2c writes it.
 pub const VERSION_2C: i64 = 1;
@@ -226,16 +226,12 @@ impl Pdu {
         };
         let kind = PduType::from_tag(tag)?;
         let mut items = items.into_iter();
-        #[expect(
-            clippy::map_err_ignore,
-            reason = "an integer outside i32's range says no more than the message does"
-        )]
         let mut field = |name: &str| -> Result<i32> {
             let raw = items
                 .next()
                 .ok_or_else(|| protocol_error(format!("a PDU without {name}")))?
                 .integer()?;
-            i32::try_from(raw).map_err(|_| protocol_error(format!("{name} outside i32")))
+            fitting(raw, format_args!("{name} outside i32"))
         };
         let request_id = field("request-id")?;
         let error_status = field("error-status")?;

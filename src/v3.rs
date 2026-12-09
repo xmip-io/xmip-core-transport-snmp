@@ -14,7 +14,7 @@
 
 use crate::ber::{self, Value};
 use crate::pdu::{Pdu, VERSION_3};
-use transport::error::{Result, protocol_error};
+use transport::error::{Result, fitting, protocol_error};
 
 /// The message is authenticated.
 pub const FLAG_AUTH: u8 = 0x01;
@@ -125,12 +125,7 @@ pub fn decode(bytes: &[u8]) -> Result<V3Message> {
         return Err(protocol_error("a message that is not version 3"));
     }
     let mut global = Fields::new(outer.next()?.items()?, "msgGlobalData");
-    #[expect(
-        clippy::map_err_ignore,
-        reason = "an integer outside i32's range says no more than the message does"
-    )]
-    let msg_id = i32::try_from(global.next()?.integer()?)
-        .map_err(|_| protocol_error("msgID outside i32"))?;
+    let msg_id: i32 = fitting(global.next()?.integer()?, "msgID outside i32")?;
     let max_size = global.next()?.integer()?;
     let flags = *global
         .next()?
