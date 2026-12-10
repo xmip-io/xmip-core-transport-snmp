@@ -14,7 +14,7 @@
 
 use crate::ber::{self, Value};
 use crate::pdu::{Pdu, VERSION_3};
-use transport::error::{Result, protocol_error};
+use transport::error::{Result, fitting, protocol_error};
 
 /// The message is authenticated.
 pub const FLAG_AUTH: u8 = 0x01;
@@ -66,14 +66,15 @@ impl V3Message {
         }
     }
 
-    /// The answer to `self` carrying `pdu`: same id, engine and user, not
-    /// reportable.
+    /// The answer to `self`: same id, engine and user, not reportable, its
+    /// PDU the response with `error_status` ([`Pdu::response`]). The message
+    /// answered is taken, so nothing of it is copied.
     #[must_use]
-    pub fn answering(&self, pdu: Pdu) -> Self {
+    pub fn answer(self, error_status: i32) -> Self {
         Self {
             flags: 0,
-            pdu,
-            ..self.clone()
+            pdu: self.pdu.response(error_status),
+            ..self
         }
     }
 }
@@ -117,8 +118,7 @@ pub fn decode(bytes: &[u8]) -> Result<V3Message> {
         return Err(protocol_error("a message that is not version 3"));
     }
     let mut global = Fields::new(outer.next()?.items()?, "msgGlobalData");
-    let msg_id = i32::try_from(global.next()?.integer()?)
-        .map_err(|_| protocol_error("msgID outside i32"))?;
+    let msg_id: i32 = fitting(global.next()?.integer()?, "msgID outside i32")?;
     let max_size = global.next()?.integer()?;
     let flags = *global
         .next()?
@@ -184,6 +184,7 @@ impl Fields {
 mod tests {
     use super::*;
     use crate::pdu::{Binding, PduType, ZERO_DOT_ZERO};
+    use std::assert_matches;
 
     fn inform() -> V3Message {
         let pdu = Pdu::notification(
@@ -204,7 +205,7 @@ mod tests {
         assert_eq!(crate::pdu::version_of(&bytes).expect("version"), 3);
         let back = decode(&bytes).expect("decode");
         assert_eq!(back, message);
-        let answer = back.answering(back.pdu.response(0));
+        let answer = back.answer(0);
         assert_eq!(answer.flags, 0);
         assert_eq!(answer.msg_id, 77);
         assert_eq!(answer.pdu.kind, PduType::GetResponse);
@@ -220,11 +221,11 @@ mod tests {
         assert!(refused.message.contains("noAuthNoPriv"));
         assert!(!refused.retryable);
         message.flags = FLAG_PRIV;
-        assert!(decode(&encode(&message)).is_err(), "priv");
+        assert_matches!(decode(&encode(&message)), Err(_), "priv");
         let v2c = crate::pdu::encode(&crate::pdu::Message::v2c("public", inform().pdu));
-        assert!(decode(&v2c).is_err(), "v2c is not v3");
+        assert_matches!(decode(&v2c), Err(_), "v2c is not v3");
         let bare = ber::to_bytes(&Value::Sequence(vec![Value::Integer(3)]));
-        assert!(decode(&bare).is_err(), "global data missing");
+        assert_matches!(decode(&bare), Err(_), "global data missing");
         let other_model = ber::to_bytes(&Value::Sequence(vec![
             Value::Integer(3),
             Value::Sequence(vec![
@@ -234,6 +235,6 @@ mod tests {
                 Value::Integer(1),
             ]),
         ]));
-        assert!(decode(&other_model).is_err(), "SNMPv1 security model");
+        assert_matches!(decode(&other_model), Err(_), "SNMPv1 security model");
     }
 }

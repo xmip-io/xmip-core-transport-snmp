@@ -40,7 +40,7 @@ pub fn ceiling() -> usize {
         let binding = Binding::new(&OID, Value::OctetString(vec![0; probe]));
         let set = Pdu::new(PduType::SetRequest, 1, vec![binding]);
         let wire = Envelope::V2c(Message::v2c(COMMUNITY, set)).encode();
-        MAX_DATAGRAM - (wire.len() - probe)
+        MAX_DATAGRAM.saturating_sub(wire.len().saturating_sub(probe))
     });
     *CEILING
 }
@@ -58,10 +58,8 @@ impl SnmpTransport {
 /// A bound agent's one SET, answered, and what it set.
 fn agent(socket: &UdpSocket) -> Result<Taken> {
     let mut buffer = vec![0u8; MAX_DATAGRAM];
-    let (read, peer) = socket
-        .recv_from(&mut buffer)
-        .map_err(|e| classify("receiving the request", &e))?;
-    let request = Envelope::decode(&buffer[..read])?;
+    let (datagram, peer) = transport::socket::receive_datagram(socket, &mut buffer)?;
+    let request = Envelope::decode(datagram)?;
     let pdu = request.pdu();
     if pdu.kind != PduType::SetRequest {
         return Err(protocol_error(format!(
@@ -74,16 +72,16 @@ fn agent(socket: &UdpSocket) -> Result<Taken> {
         .first()
         .ok_or_else(|| protocol_error("a set binding nothing"))?;
     let bytes = binding.value.octets()?.to_vec();
-    socket
-        .send_to(&request.answering(pdu.response(0)).encode(), peer)
-        .map_err(|e| classify("answering the set", &e))?;
     let origin = format!(
         "snmp://{peer}?{}&oid={}&pdu={}",
-        request.credential(),
+        request.security(),
         asn1::dotted(&binding.oid),
         pdu.kind.name()
     );
-    Ok(Taken::new(origin, bytes).from_peer(peer))
+    socket
+        .send_to(&request.answer(0).encode(), peer)
+        .map_err(|e| classify("answering the set", &e))?;
+    Ok(Taken::new(origin, bytes).observing_peer(peer))
 }
 
 impl Loopback for SnmpTransport {

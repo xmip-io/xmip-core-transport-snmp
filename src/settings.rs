@@ -32,7 +32,7 @@ impl Configured for SnmpTransport {
             transport = transport.speaking_v3(user);
         }
         if let Some(engine) = settings.optional_text("engine") {
-            transport = transport.as_engine(&[&TEXT_ENGINE[..], engine.as_bytes()].concat());
+            transport = transport.naming_engine([&TEXT_ENGINE[..], engine.as_bytes()].concat());
         }
         Ok(transport)
     }

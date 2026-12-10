@@ -1,4 +1,13 @@
 #![forbid(unsafe_code)]
+#![cfg_attr(
+    not(test),
+    warn(
+        clippy::arithmetic_side_effects,
+        clippy::indexing_slicing,
+        reason = "reads BER a Party sent: a length or a value that does not fit is refused, \
+                  never a panic; the tests index bytes they wrote themselves"
+    )
+)]
 
 //! Streams that arrive as SNMP notifications. One trap or inform is one
 //! Stream: its variable bindings, one `oid=value` line each, and the
@@ -115,6 +124,7 @@ const AUTHORIZATION_ERROR: i32 = 16;
 pub const TEXT_ENGINE: [u8; 5] = [0x80, 0x00, 0x00, 0x00, 0x04];
 
 #[cfg(feature = "default")]
+#[derive(Debug)]
 pub struct SnmpTransport {
     bind: String,
     community: String,
@@ -135,10 +145,10 @@ impl SnmpTransport {
     /// Listen at `bind`, `0.0.0.0:162` being the standard port; send v2c
     /// under `community`.
     #[must_use]
-    pub fn new(bind: impl Into<String>, community: &str) -> Self {
+    pub fn new(bind: impl Into<String>, community: impl Into<String>) -> Self {
         Self {
             bind: bind.into(),
-            community: community.to_string(),
+            community: community.into(),
             user: "xmip".to_string(),
             version: pdu::VERSION_2C,
             engine_id: [&TEXT_ENGINE[..], b"xmip"].concat(),
@@ -152,8 +162,8 @@ impl SnmpTransport {
 
     /// Send v3 as `user` at noAuthNoPriv unless a target says otherwise.
     #[must_use]
-    pub fn speaking_v3(mut self, user: &str) -> Self {
-        self.user = user.to_string();
+    pub fn speaking_v3(mut self, user: impl Into<String>) -> Self {
+        self.user = user.into();
         self.version = pdu::VERSION_3;
         self
     }
@@ -161,8 +171,8 @@ impl SnmpTransport {
     /// The engine id v3 messages name; the default is the text form of
     /// `xmip` under enterprise 0.
     #[must_use]
-    pub fn as_engine(mut self, engine_id: &[u8]) -> Self {
-        self.engine_id = engine_id.to_vec();
+    pub fn naming_engine(mut self, engine_id: impl Into<Vec<u8>>) -> Self {
+        self.engine_id = engine_id.into();
         self
     }
 
@@ -181,41 +191,41 @@ impl SnmpTransport {
     /// # Errors
     /// Where nothing arrived in time, what arrived is not SNMP, or the
     /// socket could not be shared with an inform's Response.
-    pub fn receive_datagram(&self, socket: &UdpSocket) -> Result<Arrived> {
+    pub fn receive_datagram(socket: &UdpSocket) -> Result<Arrived> {
+        // On the heap: 64 KiB is over what a stack array is let take.
         let mut buffer = vec![0u8; MAX_DATAGRAM];
         loop {
-            let (read, peer) = socket
-                .recv_from(&mut buffer)
-                .map_err(|e| classify("receiving a datagram", &e))?;
-            let envelope = Envelope::decode(&buffer[..read])?;
-            let pdu = envelope.pdu();
-            match pdu.kind {
+            let (datagram, peer) = socket::receive_datagram(socket, &mut buffer)?;
+            let envelope = Envelope::decode(datagram)?;
+            match envelope.pdu().kind {
                 PduType::Trap => {
-                    let acknowledgement = Acknowledgement::at_most_once(AT_MOST_ONCE);
-                    return Ok(arrived(peer, &envelope, acknowledgement));
+                    let acknowledge = |_: Envelope| Acknowledgement::at_most_once(AT_MOST_ONCE);
+                    return Ok(arrived(peer, envelope, acknowledge));
                 }
                 PduType::InformRequest => {
                     let answering = Datagram::to(socket, peer)?;
-                    let answered = envelope.clone();
-                    let acknowledgement = Acknowledgement::deferred(move |verdict| {
-                        let status = match verdict {
-                            Verdict::Accepted => 0,
-                            Verdict::Refused(Refusal::Unidentified | Refusal::Forbidden) => {
-                                AUTHORIZATION_ERROR
-                            }
-                            Verdict::Refused(Refusal::Unacceptable) => GEN_ERR,
-                            // Failed, the inform goes unanswered, and its
-                            // originator sends it again (RFC 3413 3.3.6).
-                            Verdict::Failed => return Ok(()),
-                        };
-                        let response = answered.pdu().response(status);
-                        answering.send(&answered.answering(response).encode())
-                    });
-                    return Ok(arrived(peer, &envelope, acknowledgement));
+                    // The inform itself waits for the verdict, read once
+                    // into the arrival and then moved, not copied.
+                    let acknowledge = |answered: Envelope| {
+                        Acknowledgement::deferred(move |verdict| {
+                            let status = match verdict {
+                                Verdict::Accepted => 0,
+                                Verdict::Refused(Refusal::Unidentified | Refusal::Forbidden) => {
+                                    AUTHORIZATION_ERROR
+                                }
+                                Verdict::Refused(Refusal::Unacceptable) => GEN_ERR,
+                                // Failed, the inform goes unanswered, and its
+                                // originator sends it again (RFC 3413 3.3.6).
+                                Verdict::Failed => return Ok(()),
+                            };
+                            answering.send(&answered.answer(status).encode())
+                        })
+                    };
+                    return Ok(arrived(peer, envelope, acknowledge));
                 }
                 PduType::GetResponse => {}
                 _ => {
-                    let answer = envelope.answering(pdu.response(GEN_ERR)).encode();
+                    let answer = envelope.answer(GEN_ERR).encode();
                     socket
                         .send_to(&answer, peer)
                         .map_err(|e| classify("refusing a request", &e))?;
@@ -224,10 +234,11 @@ impl SnmpTransport {
         }
     }
 
-    /// Hundredths of a second since this transport was built: `sysUpTime`.
+    /// Hundredths of a second since this transport was built: `sysUpTime`,
+    /// a `TimeTicks`, which wraps modulo 2^32 (RFC 2578 section 7.1.8).
     #[must_use]
-    pub fn uptime(&self) -> u64 {
-        u64::try_from(self.started.elapsed().as_millis() / 10).unwrap_or(u64::MAX)
+    pub fn uptime(&self) -> u32 {
+        time_ticks(self.started.elapsed())
     }
 
     /// The message `target` asks for, carrying `pdu`.
@@ -257,7 +268,8 @@ impl SnmpTransport {
             let read = sender
                 .recv(&mut buffer)
                 .map_err(|e| classify("awaiting the response", &e))?;
-            Envelope::decode(&buffer[..read]).map(Some)
+            buffer.truncate(read);
+            Envelope::decode(&buffer).map(Some)
         })?;
         let Some(response) = response else {
             return Ok(None);
@@ -276,21 +288,34 @@ impl SnmpTransport {
     }
 }
 
-/// One notification, whole, told its verdict by `acknowledgement`.
+/// `elapsed` as SNMP `TimeTicks`: hundredths of a second, modulo 2^32 (RFC
+/// 2578 section 7.1.8), so the count starts again after some 497 days.
 #[cfg(feature = "default")]
-fn arrived(peer: SocketAddr, envelope: &Envelope, acknowledgement: Acknowledgement) -> Arrived {
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "the cast keeps the low 32 bits, which is the modulo 2^32 TimeTicks are"
+)]
+const fn time_ticks(elapsed: Duration) -> u32 {
+    (elapsed.as_millis() / 10) as u32
+}
+
+/// One notification, whole, told its verdict by what `acknowledge` makes
+/// of the envelope once its origin and lines are read.
+#[cfg(feature = "default")]
+fn arrived(
+    peer: SocketAddr,
+    envelope: Envelope,
+    acknowledge: impl FnOnce(Envelope) -> Acknowledgement,
+) -> Arrived {
     let pdu = envelope.pdu();
     let trap_oid = pdu.trap_oid().map_or_default(asn1::dotted);
-    Arrived::whole(
-        format!(
-            "snmp://{peer}?{}&trap-oid={trap_oid}&pdu={}",
-            envelope.credential(),
-            pdu.kind.name()
-        ),
-        lines::render(&pdu.bindings),
-        acknowledgement,
-    )
-    .from_peer(peer)
+    let origin = format!(
+        "snmp://{peer}?{}&trap-oid={trap_oid}&pdu={}",
+        envelope.security(),
+        pdu.kind.name()
+    );
+    let lines = lines::render(&pdu.bindings);
+    Arrived::whole(origin, lines, acknowledge(envelope)).observing_peer(peer)
 }
 
 #[cfg(feature = "default")]
@@ -321,7 +346,7 @@ impl Transport for SnmpTransport {
     /// at-most-once ([`AT_MOST_ONCE`]).
     fn receive_up_to(&self, _most: usize) -> Result<Vec<Arrived>> {
         let socket = self.receiving.listener()?;
-        Ok(vec![self.receive_datagram(socket)?])
+        Ok(vec![Self::receive_datagram(socket)?])
     }
 
     fn sending(&self) -> transport::Sending {
@@ -332,10 +357,7 @@ impl Transport for SnmpTransport {
         let bytes: &[u8] = &outgoing.gather()?;
         let target = SnmpTarget::parse(target)?;
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        let trap_oid = target
-            .trap_oid
-            .clone()
-            .unwrap_or(pdu::ZERO_DOT_ZERO.to_vec());
+        let trap_oid = target.trap_oid.as_deref().unwrap_or(&pdu::ZERO_DOT_ZERO);
         let pdu = match &target.action {
             Action::Set(oid) => Pdu::new(
                 PduType::SetRequest,
@@ -351,7 +373,7 @@ impl Transport for SnmpTransport {
                 Pdu::notification(
                     kind,
                     id,
-                    &trap_oid,
+                    trap_oid,
                     self.uptime(),
                     lines::parse_lines(bytes)?,
                 )
@@ -365,12 +387,22 @@ impl Transport for SnmpTransport {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::assert_matches;
     use transport::Configured;
     use transport::loopback::Loopback;
     use transport::payload::{edge_payloads, patterned};
 
     fn node() -> SnmpTransport {
         SnmpTransport::new("127.0.0.1:0", "public").timing_out_after(Duration::from_secs(2))
+    }
+
+    #[test]
+    fn uptime_wraps_as_time_ticks_do() {
+        assert_eq!(time_ticks(Duration::from_millis(1_234)), 123);
+        // 2^32 hundredths of a second is 42 949 672.96 seconds.
+        assert_eq!(time_ticks(Duration::from_millis(42_949_672_950)), u32::MAX);
+        assert_eq!(time_ticks(Duration::from_millis(42_949_672_960)), 0);
+        assert_eq!(time_ticks(Duration::from_millis(42_949_673_010)), 5);
     }
 
     #[test]
@@ -395,7 +427,7 @@ mod tests {
         assert_eq!(loopback.round(&long).expect("long").bytes, long);
         assert_eq!(loopback.round(b"").expect("empty").bytes, [] as [u8; 0]);
         assert_eq!(loopback.ceiling(), Some(loopback::ceiling()));
-        assert!(loopback.refuses(opaque).is_none());
+        assert_matches!(loopback.refuses(opaque), None);
     }
 
     #[test]
@@ -451,7 +483,7 @@ mod tests {
                 b"1.3.6.1.4.1.9.9.1.0=link down\n1.3.6.1.2.1.2.2.1.1.3=3\n",
             )
             .expect("sending");
-        let arrived = far_end.receive_datagram(&socket).expect("receiving");
+        let arrived = SnmpTransport::receive_datagram(&socket).expect("receiving");
         assert!(
             arrived
                 .origin_uri
@@ -466,7 +498,7 @@ mod tests {
              1.3.6.1.4.1.9.9.1.0=link down\n1.3.6.1.2.1.2.2.1.1.3=3\n"
         ));
         node().send(&address, b"").expect("bare target");
-        let bare = far_end.receive_datagram(&socket).expect("receiving");
+        let bare = SnmpTransport::receive_datagram(&socket).expect("receiving");
         assert!(
             bare.origin_uri
                 .contains("community=public&version=2c&trap-oid=0.0")
@@ -485,14 +517,14 @@ mod tests {
                 b"1.3.6.1.4.1.1.0=2\n",
             )
         });
-        let v2c = far_end.receive_datagram(&socket).expect("v2c inform");
+        let v2c = SnmpTransport::receive_datagram(&socket).expect("v2c inform");
         assert!(v2c.defers(), "an inform waits for its Response");
         assert!(
             v2c.origin_uri
                 .contains("community=public&version=2c&trap-oid=0.0&pdu=inform")
         );
         v2c.taken().expect("acknowledged");
-        let v3 = far_end.receive_datagram(&socket).expect("v3 inform");
+        let v3 = SnmpTransport::receive_datagram(&socket).expect("v3 inform");
         let v3 = v3.taken().expect("acknowledged");
         assert!(
             v3.origin_uri
@@ -529,7 +561,7 @@ mod tests {
             assert_eq!(message.community, expected);
             assert_eq!(message.pdu.kind, PduType::SetRequest);
             assert_eq!(message.pdu.bindings[0].oid, [1, 3, 6, 1, 4, 1, 9, 9, 1, 0]);
-            let answer = envelope.answering(message.pdu.response(status)).encode();
+            let answer = envelope.answer(status).encode();
             agent.send_to(&answer, peer).expect("answering");
         }
         let refused = setter.join().expect("thread").expect_err("wrongValue");
@@ -546,15 +578,15 @@ mod tests {
             let target = format!("snmp+inform://{address}");
             [0; 4].map(|_| near.send(&target, b"1.3.6.1.4.1.1.0=1\n"))
         });
-        let forbidden = far_end.receive_datagram(&socket).expect("the first");
+        let forbidden = SnmpTransport::receive_datagram(&socket).expect("the first");
         forbidden.refused(Refusal::Forbidden).expect("answered");
-        let unacceptable = far_end.receive_datagram(&socket).expect("the second");
+        let unacceptable = SnmpTransport::receive_datagram(&socket).expect("the second");
         unacceptable
             .refused(Refusal::Unacceptable)
             .expect("answered");
-        let failed = far_end.receive_datagram(&socket).expect("the third");
+        let failed = SnmpTransport::receive_datagram(&socket).expect("the third");
         failed.failed().expect("unanswered");
-        let accepted = far_end.receive_datagram(&socket).expect("sent again");
+        let accepted = SnmpTransport::receive_datagram(&socket).expect("sent again");
         let taken = accepted.taken().expect("acknowledged");
         assert!(taken.bytes.ends_with(b"1.3.6.1.4.1.1.0=1\n"));
         let [forbidden, unacceptable, failed, accepted] = informer.join().expect("thread");
@@ -578,7 +610,7 @@ mod tests {
             .set_read_timeout(Some(Duration::from_secs(2)))
             .expect("timeout");
         manager.send_to(b"not snmp", &address).expect("junk");
-        let error = far_end.receive_datagram(&socket).expect_err("junk");
+        let error = SnmpTransport::receive_datagram(&socket).expect_err("junk");
         assert!(!error.retryable);
         let get = Pdu::new(
             PduType::GetRequest,
@@ -587,7 +619,7 @@ mod tests {
         );
         let request = Envelope::V2c(Message::v2c("public", get)).encode();
         manager.send_to(&request, &address).expect("get");
-        let timed_out = far_end.receive_datagram(&socket).expect_err("then nothing");
+        let timed_out = SnmpTransport::receive_datagram(&socket).expect_err("then nothing");
         assert!(timed_out.retryable);
         let mut buffer = [0u8; 512];
         let read = manager.recv(&mut buffer).expect("genErr");
@@ -600,11 +632,10 @@ mod tests {
         manager
             .send_to(&v3::encode(&authenticated), &address)
             .expect("auth");
-        let refused = far_end
-            .receive_datagram(&socket)
-            .expect_err("noAuthNoPriv only");
+        let refused = SnmpTransport::receive_datagram(&socket).expect_err("noAuthNoPriv only");
         assert!(refused.message.contains("noAuthNoPriv"));
-        assert!(node().send("http://x", b"").is_err());
+        assert_matches!(node().send("http://x", b""), Err(_));
+        // A claim is a trait object without Debug, so its absence is asked.
         assert!(node().claims().is_none());
         assert_eq!(node().name(), "snmp");
         assert_eq!(
@@ -612,6 +643,6 @@ mod tests {
             transport::Carrier::Udp,
             "traps arrive over UDP"
         );
-        assert!(node().speaking_v3("ops").as_engine(b"e").uptime() < 100);
+        assert!(node().speaking_v3("ops").naming_engine(b"e").uptime() < 100);
     }
 }

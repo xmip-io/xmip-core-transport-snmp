@@ -89,6 +89,7 @@ impl SnmpTarget {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::assert_matches;
 
     #[test]
     fn each_form_reads() {
@@ -114,11 +115,11 @@ mod tests {
 
     #[test]
     fn what_is_not_an_snmp_target_is_refused() {
-        assert!(SnmpTarget::parse("http://nms").is_err());
-        assert!(SnmpTarget::parse("snmp://").is_err());
-        assert!(SnmpTarget::parse("snmp+set://agent:161").is_err(), "no oid");
-        assert!(SnmpTarget::parse("snmp+set://agent:161/x").is_err());
-        assert!(SnmpTarget::parse("snmp://nms?version=4").is_err());
-        assert!(SnmpTarget::parse("snmp://nms?trap-oid=x").is_err());
+        assert_matches!(SnmpTarget::parse("http://nms"), Err(_));
+        assert_matches!(SnmpTarget::parse("snmp://"), Err(_));
+        assert_matches!(SnmpTarget::parse("snmp+set://agent:161"), Err(_), "no oid");
+        assert_matches!(SnmpTarget::parse("snmp+set://agent:161/x"), Err(_));
+        assert_matches!(SnmpTarget::parse("snmp://nms?version=4"), Err(_));
+        assert_matches!(SnmpTarget::parse("snmp://nms?trap-oid=x"), Err(_));
     }
 }
